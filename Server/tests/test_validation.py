@@ -41,9 +41,23 @@ def test_missing_message_is_rejected():
         validate_event(bad)
 
 
-def test_timestamp_without_timezone_is_rejected():
+def test_empty_message_is_allowed():
+    assert validate_event({**GOOD, "message": ""})["message"] == ""
+
+
+def test_long_message_is_truncated():
+    event = validate_event({**GOOD, "message": "x" * 20000})
+    assert len(event["message"]) == 10000
+
+
+def test_timestamp_without_timezone_is_treated_as_utc():
+    event = validate_event({**GOOD, "timestamp": "2026-11-06T12:00:00"})
+    assert event["event_ts"] == "2026-11-06T12:00:00Z"
+
+
+def test_invalid_timestamp_is_rejected():
     with pytest.raises(ValidationError):
-        validate_event({**GOOD, "timestamp": "2026-11-06T12:00:00"})
+        validate_event({**GOOD, "timestamp": "yesterday"})
 
 
 def test_timestamp_is_converted_to_utc():
