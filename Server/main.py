@@ -1,3 +1,4 @@
+import logging
 import os
 import secrets
 from datetime import datetime, timezone
@@ -7,7 +8,9 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from storage import InMemoryStorage
 from validation import ValidationError, validate_event
 
-MAX_BATCH = 500
+MAX_BATCH = 1000
+
+logger = logging.getLogger("uvicorn.error")
 
 app = FastAPI(title="Log Collector Server")
 storage = InMemoryStorage()
@@ -36,6 +39,8 @@ async def receive_events(request: Request):
         raise HTTPException(status_code=422, detail="body must be valid JSON")
 
     events = body.get("events") if isinstance(body, dict) else None
+    batch_source = body.get("source_id") if isinstance(body, dict) else None
+
     if not isinstance(events, list) or not events:
         raise HTTPException(status_code=422, detail="'events' must be a non-empty list")
     if len(events) > MAX_BATCH:
@@ -45,13 +50,17 @@ async def receive_events(request: Request):
     accepted = []
     rejected = []
     for index, raw in enumerate(events):
+        if isinstance(raw, dict) and not raw.get("source_id") and isinstance(batch_source, str):
+            raw = {**raw, "source_id": batch_source}
         try:
             event = validate_event(raw)
         except ValidationError as err:
             rejected.append({"index": index, "reason": str(err)})
+            logger.warning("rejected event %d: %s", index, err)
             continue
         event["received_ts"] = received_ts
         accepted.append(event)
 
     storage.add_events(accepted)
+    logger.info("batch received: accepted=%d rejected=%d", len(accepted), len(rejected))
     return {"accepted": len(accepted), "rejected": rejected}
