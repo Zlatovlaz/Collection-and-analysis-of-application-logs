@@ -2,11 +2,12 @@ import logging
 import os
 import secrets
 from datetime import datetime, timezone
+from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 
 from storage import InMemoryStorage
-from validation import ValidationError, validate_event
+from validation import LEVELS, ValidationError, parse_timestamp, validate_event
 
 MAX_BATCH = 1000
 
@@ -24,6 +25,20 @@ def check_token(authorization: str | None = Header(default=None)):
         authorization.encode(), f"Bearer {expected}".encode()
     ):
         raise HTTPException(status_code=401, detail="invalid token")
+
+
+# Чтение событий тоже требует токен (как в контракте).
+# Если команда решит открыть чтение для панели, замена на: READ_DEPS = []
+READ_DEPS = [Depends(check_token)]
+
+
+def parse_period(value: str | None, name: str) -> str | None:
+    if value is None:
+        return None
+    try:
+        return parse_timestamp(value)
+    except ValidationError as err:
+        raise HTTPException(status_code=422, detail=f"{name}: {err}")
 
 
 @app.get("/health")
@@ -64,3 +79,28 @@ async def receive_events(request: Request):
     storage.add_events(accepted)
     logger.info("batch received: accepted=%d rejected=%d", len(accepted), len(rejected))
     return {"accepted": len(accepted), "rejected": rejected}
+
+
+@app.get("/api/events", dependencies=READ_DEPS)
+def get_events(
+    source_id: str | None = None,
+    app_name: Annotated[str | None, Query(alias="app")] = None,
+    level: str | None = None,
+    time_from: Annotated[str | None, Query(alias="from")] = None,
+    time_to: Annotated[str | None, Query(alias="to")] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+):
+    if level is not None and level not in LEVELS:
+        raise HTTPException(status_code=422, detail="level must be INFO, WARN or ERROR")
+
+    items, has_more = storage.list_events(
+        source_id=source_id,
+        app=app_name,
+        level=level,
+        ts_from=parse_period(time_from, "from"),
+        ts_to=parse_period(time_to, "to"),
+        limit=limit,
+        offset=offset,
+    )
+    return {"items": items, "limit": limit, "offset": offset, "has_more": has_more}
