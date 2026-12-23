@@ -6,7 +6,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 
-from storage import InMemoryStorage
+from storage import create_storage
 from validation import LEVELS, ValidationError, parse_timestamp, validate_event
 
 MAX_BATCH = 1000
@@ -14,7 +14,7 @@ MAX_BATCH = 1000
 logger = logging.getLogger("uvicorn.error")
 
 app = FastAPI(title="Log Collector Server")
-storage = InMemoryStorage()
+storage = create_storage()
 
 
 def check_token(authorization: str | None = Header(default=None)):
@@ -104,3 +104,26 @@ def get_events(
         offset=offset,
     )
     return {"items": items, "limit": limit, "offset": offset, "has_more": has_more}
+
+
+@app.get("/api/errors/summary", dependencies=READ_DEPS)
+def get_error_summary(
+    source_id: str | None = None,
+    app_name: Annotated[str | None, Query(alias="app")] = None,
+    time_from: Annotated[str | None, Query(alias="from")] = None,
+    time_to: Annotated[str | None, Query(alias="to")] = None,
+):
+    # Summary is computed by the active storage backend.
+    # InMemoryStorage gets a small local implementation; DBServiceStorage delegates to Rust service.
+    if hasattr(storage, "error_summary"):
+        items = storage.error_summary(
+            source_id=source_id,
+            app=app_name,
+            ts_from=parse_period(time_from, "from"),
+            ts_to=parse_period(time_to, "to"),
+        )
+        return {"items": items}
+
+    # Fallback: compute from listed events (should not happen with built-in backends).
+    items, _ = storage.list_events(source_id=source_id, app=app_name, level="ERROR", limit=200, offset=0)
+    return {"items": items}

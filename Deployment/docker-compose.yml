@@ -1,0 +1,44 @@
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  db:
+    build:
+      context: ../Data Base
+      dockerfile: Dockerfile
+    environment:
+      REDIS_URL: redis://redis:6379/
+      DB_BIND: 0.0.0.0:8081
+      DB_KEY_PREFIX: logdb
+      RUST_LOG: log_db=info,tower_http=info
+    depends_on:
+      redis:
+        condition: service_healthy
+    ports:
+      - "8081:8081"
+
+  server:
+    build:
+      context: ../Server
+      dockerfile: Dockerfile
+    environment:
+      LOG_TOKEN: ${LOG_TOKEN:-dev-token}
+      DB_SERVICE_URL: http://db:8081
+      DB_SERVICE_TIMEOUT: "5"
+    depends_on:
+      - db
+    ports:
+      - "8000:8000"
+
+volumes:
+  redis-data:

@@ -89,3 +89,19 @@ def test_pagination(store):
     assert messages(page1) == ["e4", "e3"] and more1 is True
     assert messages(page2) == ["e2", "e1"] and more2 is True
     assert messages(page3) == ["e0"] and more3 is False
+
+
+def test_error_summary_basic(store):
+    store.add_events(
+        [
+            make_event("m1", level="ERROR", code="E1", event_ts="2026-11-06T12:00:00Z"),
+            make_event("m2", level="ERROR", code="E1", event_ts="2026-11-06T12:00:10Z"),
+            make_event("m3", level="ERROR", code="E2", event_ts="2026-11-06T12:00:05Z"),
+            make_event("info", level="INFO"),
+        ]
+    )
+    summary = store.error_summary()
+    assert summary[0]["code"] == "E1"
+    assert summary[0]["count"] == 2
+    assert summary[0]["sample_message"] == "m2"
+    assert summary[1]["code"] == "E2"
