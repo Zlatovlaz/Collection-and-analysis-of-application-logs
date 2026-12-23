@@ -11,7 +11,7 @@ export default function Events({ onSelectEvent, onDemoChange }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    getEvents({ limit: 500, offset: 0 }).then(result => {
+    getEvents({ limit: 200, offset: 0 }).then(result => {
       setEvents(result.items);
       onDemoChange(result.demo);
       setLoading(false);
