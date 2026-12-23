@@ -31,7 +31,16 @@ export default function Dashboard({ onSelectEvent, onDemoChange, onOnlineChange 
     apps: new Set(events.map(e => e.app).filter(Boolean)).size
   }), [events]);
 
-  const bars = [28, 42, 34, 57, 45, 70, 53, 78, 60, 88, 66, 74, 48, 62, 82, 55, 93, 69, 76, 51, 65, 84, 58, 72];
+  const bars = useMemo(() => {
+  const times = events.map(e => Date.parse(e.event_ts)).filter(Number.isFinite);
+  const result = Array(24).fill(0);
+  if (!times.length) return result;
+  const min = Math.min(...times);
+  const span = Math.max(...times) - min || 1;
+  times.forEach(t => result[Math.min(23, Math.floor((t - min) / span * 24))]++);
+  const top = Math.max(...result);
+  return result.map(n => n / top * 100);
+}, [events]);
   return (
     <>
       <div className="page-heading">
