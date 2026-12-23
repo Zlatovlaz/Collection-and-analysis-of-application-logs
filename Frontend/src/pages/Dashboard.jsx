@@ -41,6 +41,13 @@ export default function Dashboard({ onSelectEvent, onDemoChange, onOnlineChange 
   const top = Math.max(...result);
   return result.map(n => n / top * 100);
 }, [events]);
+  const servers = Object.values(events.reduce((acc, e) => {
+    const s = acc[e.source_id] ??= { id: e.source_id, errors: 0, last: e.event_ts };
+    if (e.level === 'ERROR') s.errors++;
+    if (e.event_ts > s.last) s.last = e.event_ts;
+    return acc;
+  }, {}));
+  
   return (
     <>
       <div className="page-heading">
@@ -55,6 +62,16 @@ export default function Dashboard({ onSelectEvent, onDemoChange, onOnlineChange 
         <StatCard label="Приложения" value={counts.apps} note="Уникальных источников" icon={Server} tone="green"/>
       </div>
 
+      <div className="stats-grid">
+        {servers.map(s => (
+          <div className="stat-card" key={s.id}>
+            <div className="stat-top"><span>{s.id}</span><Server size={18}/></div>
+            <div className="stat-value">{s.errors}</div>
+            <div className="stat-note">ошибок · последнее событие в {fmt(s.last)}</div>
+          </div>
+        ))}
+      </div>
+      
       <div className="dashboard-grid">
         <section className="panel activity-panel">
           <div className="panel-heading"><div><h2>Активность событий</h2><p>Распределение за последнее время</p></div><span className="live-label"><i/> LIVE VIEW</span></div>
