@@ -10,6 +10,7 @@ module;
 #include <fstream>
 #include <limits>
 #include <nlohmann/json.hpp>
+#include <regex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -147,6 +148,13 @@ std::uint64_t AcceptedCount(const json& response) {
     throw std::runtime_error("HTTP 200 accepted must be a non-negative integer");
 }
 
+bool ValidTimestamp(const std::string& value) {
+    static const std::regex pattern{
+        R"(^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})?$)"};
+
+    return std::regex_match(value, pattern);
+}
+
 bool SameFile(const std::string& left, const std::string& right) {
     const auto first = std::filesystem::absolute(left).lexically_normal();
     const auto second = std::filesystem::absolute(right).lexically_normal();
@@ -187,7 +195,8 @@ Config LoadConfig(const std::string& path) {
     config.max_line_bytes = data.value("max_line_bytes", std::size_t{65536});
     config.retry_max_attempts = data.value("retry_max_attempts", 3);
 
-    if (config.input_file.empty() || config.source_id.empty() || config.state_file.empty() ||
+    if (config.input_file.empty() || config.source_id.empty() || config.source_id.size() > 64 ||
+        config.state_file.empty() ||
         config.log_file.empty() || config.server_url.empty() || config.poll_interval_ms <= 0 ||
         config.max_batch_events == 0 || config.max_batch_events > 1000 ||
         config.max_line_bytes == 0 || config.max_line_bytes > 1048576 ||
@@ -230,8 +239,9 @@ bool Agent::ValidateEvent(const json& event) const {
         }
     }
 
-    if (event.at("timestamp").get_ref<const std::string&>().empty() ||
-        event.at("app").get_ref<const std::string&>().empty()) {
+    if (!ValidTimestamp(event.at("timestamp").get_ref<const std::string&>()) ||
+        event.at("app").get_ref<const std::string&>().empty() ||
+        event.at("app").get_ref<const std::string&>().size() > 100) {
         return false;
     }
 
@@ -239,7 +249,9 @@ bool Agent::ValidateEvent(const json& event) const {
     if (level != "INFO" && level != "WARN" && level != "ERROR") {
         return false;
     }
-    if (event.contains("code") && !event.at("code").is_string()) {
+    if (event.contains("code") &&
+        (!event.at("code").is_string() || event.at("code").get_ref<const std::string&>().empty() ||
+         event.at("code").get_ref<const std::string&>().size() > 100)) {
         return false;
     }
 
@@ -289,9 +301,10 @@ long long Agent::LoadCheckpoint() const {
 }
 
 void Agent::SaveCheckpoint(long long offset) const {
-    std::ofstream output{config_.state_file, std::ios::trunc};
+    const std::string temporary_file = config_.state_file + ".tmp";
+    std::ofstream output{temporary_file, std::ios::trunc};
     if (!output) {
-        throw std::runtime_error("cannot open checkpoint for writing");
+        throw std::runtime_error("cannot open temporary checkpoint for writing");
     }
 
     output << offset << '\n';
@@ -302,6 +315,13 @@ void Agent::SaveCheckpoint(long long offset) const {
     output.close();
     if (!output) {
         throw std::runtime_error("cannot close checkpoint");
+    }
+
+    std::error_code error;
+    std::filesystem::rename(temporary_file, config_.state_file, error);
+    if (error) {
+        std::filesystem::remove(temporary_file);
+        throw std::runtime_error("cannot replace checkpoint");
     }
 }
 
@@ -362,7 +382,21 @@ bool Agent::SendBatch(const std::vector<json>& events) {
         if (result == CURLE_OK && status == 200) {
             const json answer = json::parse(response, nullptr, false);
 
-            if (AcceptedCount(answer) != events.size()) {
+            const std::uint64_t accepted = AcceptedCount(answer);
+            std::size_t rejected = 0;
+            if (answer.contains("rejected")) {
+                if (!answer.at("rejected").is_array()) {
+                    throw std::runtime_error("HTTP 200 rejected must be an array");
+                }
+
+                rejected = answer.at("rejected").size();
+                for (const auto& item : answer.at("rejected")) {
+                    WriteLog("event rejected: " + item.dump(), offset_);
+                }
+            }
+
+            if (rejected > events.size() || accepted > events.size() - rejected ||
+                accepted != events.size() - rejected) {
                 WriteLog("HTTP 200 accepted count mismatch", offset_);
                 throw std::runtime_error("server accepted a different event count");
             }

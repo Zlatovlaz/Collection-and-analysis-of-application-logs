@@ -2,3 +2,5 @@
 /config.json
 /*.log
 /*.state
+__pycache__/
+*.pyc
