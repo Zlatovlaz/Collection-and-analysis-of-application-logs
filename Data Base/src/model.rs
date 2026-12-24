@@ -1,3 +1,4 @@
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -13,8 +14,19 @@ pub struct EventRecord {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct NewEvent {
+    pub source_id: String,
+    pub app: String,
+    pub level: String,
+    pub code: Option<String>,
+    pub message: String,
+    pub event_ts: String,
+    pub received_ts: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct PostEventsRequest {
-    pub events: Vec<EventRecord>,
+    pub events: Vec<NewEvent>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -49,3 +61,4 @@ pub struct ErrorSummaryItem {
     pub last_seen: String,
     pub sample_message: String,
 }
+
