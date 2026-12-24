@@ -1,7 +1,7 @@
 use redis::{aio::ConnectionManager, AsyncCommands, RedisError};
 use serde_json::Value;
 
-use crate::model::{ErrorSummaryItem, EventRecord};
+use crate::model::{ErrorSummaryItem, EventRecord, NewEvent};
 
 #[derive(Clone)]
 pub struct RedisStore {
@@ -48,13 +48,23 @@ impl RedisStore {
         Ok(())
     }
 
-    pub async fn add_events(&self, events: Vec<EventRecord>) -> Result<usize, RedisError> {
+    pub async fn add_events(&self, events: Vec<NewEvent>) -> Result<usize, RedisError> {
         let mut conn = self.conn.clone();
         let mut inserted = 0usize;
-
-        for mut event in events {
+    
+        for new_event in events {
             let id: i64 = conn.incr(self.k("next_id"), 1).await?;
-            event.id = id;
+    
+            let event = EventRecord {
+                id,
+                source_id: new_event.source_id,
+                app: new_event.app,
+                level: new_event.level,
+                code: new_event.code,
+                message: new_event.message,
+                event_ts: new_event.event_ts,
+                received_ts: new_event.received_ts,
+            };
 
             let score = ts_score(&event.event_ts);
             let member = event_member(&event.event_ts, id);
