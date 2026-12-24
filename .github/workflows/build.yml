@@ -1,0 +1,24 @@
+name: Build project
+
+on:
+  push:
+    branches:
+      - main
+      - туц
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build database
+        run: docker build -t log-db -f "Data Base/Dockerfile" "Data Base"
+
+      - name: Build server
+        run: docker build -t log-server ./Server
