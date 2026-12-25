@@ -9,7 +9,7 @@
 #include <thread>
 #include <utility>
 
-import log_agent;
+#include "log_agent.hpp"
 
 namespace {
 
