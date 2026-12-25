@@ -38,7 +38,7 @@ export default function Layout({ online, demo }) {
             <div className="top-avatar">LM</div>
           </div>
         </header>
-        {demo && <div className="demo-banner"><Radio size={15}/><span>Демонстрационные данные</span><small>GET /api/events и /api/errors/summary пока недоступны или не реализованы на сервере.</small></div>}
+        {demo && <div className="demo-banner"><Radio size={15}/><span>Демонстрационные данные</span><small>Включён режим ?demo=1 или API недоступен: показаны встроенные демо-данные, а не события с сервера.</small></div>}
         <div className="page-content"><Outlet /></div>
         <footer className="footer"><span>LOG MONITOR <i>•</i> TEAM PROJECT</span><span>Monitoring made simple</span></footer>
       </main>

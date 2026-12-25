@@ -13,6 +13,12 @@ set(BUILD_CURL_EXE OFF CACHE BOOL "" FORCE)
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(CURL_USE_OPENSSL ON CACHE BOOL "" FORCE)
+# libpsl is only used by libcurl to validate cookie domains against the
+# public suffix list; the agent never handles cookies. curl 8.23 makes it a
+# REQUIRED dependency when enabled (its default), so configure fails on
+# hosts without libpsl-dev (e.g. CI). Disable it explicitly to keep the
+# only system dependency OpenSSL.
+set(CURL_USE_LIBPSL OFF CACHE BOOL "" FORCE)
 
 FetchContent_Declare(
     curl
@@ -30,9 +36,12 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(curl nlohmann_json)
 
-add_executable(log-agent src/main.cpp)
-target_sources(log-agent PRIVATE FILE_SET CXX_MODULES FILES src/log_agent.cppm)
+add_executable(log-agent
+    src/main.cpp
+    src/log_agent.cpp
+)
 target_compile_options(log-agent PRIVATE -Wall -Wextra -Wpedantic)
+set_property(TARGET log-agent PROPERTY CXX_SCAN_FOR_MODULES OFF)
 target_link_libraries(log-agent PRIVATE CURL::libcurl nlohmann_json::nlohmann_json)
 
 if(LOG_AGENT_BUILD_TESTS)

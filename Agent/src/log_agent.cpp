@@ -1,7 +1,7 @@
-module;
+#include "log_agent.hpp"
 
 #include <curl/curl.h>
-
+#include <regex>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -9,61 +9,12 @@ module;
 #include <filesystem>
 #include <fstream>
 #include <limits>
-#include <nlohmann/json.hpp>
-#include <regex>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
-
-export module log_agent;
-
-export namespace log_agent {
-
-struct Config {
-    std::string input_file;
-    std::string server_url;
-    std::string token;
-    std::string source_id;
-    std::string state_file;
-    std::string log_file;
-
-    int poll_interval_ms{1000};
-    std::size_t max_batch_events{10};
-    std::size_t max_line_bytes{65536};
-    int retry_max_attempts{3};
-    bool local_http{false};
-};
-
-Config LoadConfig(const std::string& path);
-
-enum class ProcessResult {
-    kIdle,
-    kProcessed,
-    kRetryLater,
-};
-
-class Agent {
-public:
-    explicit Agent(Config config);
-
-    ProcessResult ProcessOnce();
-
-private:
-    bool ValidateEvent(const nlohmann::json& event) const;
-    bool SendBatch(const std::vector<nlohmann::json>& events);
-
-    void WriteLog(const std::string& message, long long offset) const;
-
-    long long LoadCheckpoint() const;
-    void SaveCheckpoint(long long offset) const;
-
-    Config config_;
-    long long offset_{};
-};
-
-}  // namespace log_agent
+#include <initializer_list>
 
 namespace log_agent {
 
@@ -71,7 +22,11 @@ namespace {
 
 using nlohmann::json;
 
-constexpr std::size_t kMaxResponseBytes = 65536;
+// A batch holds up to 1000 events, and a fully-rejected batch makes the
+// Server answer with up to 1000 rejected items (~100 KiB worst case).
+// The response cap must stay well above that, otherwise the write
+// callback aborts the transfer and the same batch is retried forever.
+constexpr std::size_t kMaxResponseBytes = 1024 * 1024;
 
 std::size_t ReadResponse(char* data, std::size_t size, std::size_t count, void* context) {
     auto* response = static_cast<std::string*>(context);
@@ -129,23 +84,21 @@ void ValidateUrl(const std::string& address, bool& local_http) {
     local_http = scheme_text == "http";
 }
 
-std::uint64_t AcceptedCount(const json& response) {
-    if (!response.is_object() || !response.contains("accepted")) {
-        throw std::runtime_error("HTTP 200 has no accepted count");
+// Basic ISO-8601 shape check ("YYYY-MM-DDTHH:MM:SS..."): the Server parses
+// the timestamp strictly, so catch obvious junk (e.g. "not-a-date") here
+// instead of sending events the Server will only reject.
+bool LooksLikeIsoTimestamp(const std::string& value) {
+    if (value.size() < 19 || value.size() > 64) {
+        return false;
     }
-
-    const json& value = response.at("accepted");
-    if (value.is_number_unsigned()) {
-        return value.get<std::uint64_t>();
-    }
-    if (value.is_number_integer()) {
-        const auto count = value.get<std::int64_t>();
-        if (count >= 0) {
-            return static_cast<std::uint64_t>(count);
+    const auto digit = [&value](std::size_t i) { return value[i] >= '0' && value[i] <= '9'; };
+    for (std::size_t i : {0u, 1u, 2u, 3u, 5u, 6u, 8u, 9u, 11u, 12u, 14u, 15u, 17u, 18u}) {
+        if (!digit(i)) {
+            return false;
         }
     }
-
-    throw std::runtime_error("HTTP 200 accepted must be a non-negative integer");
+    return value[4] == '-' && value[7] == '-' && value[10] == 'T' && value[13] == ':' &&
+           value[16] == ':';
 }
 
 bool ValidTimestamp(const std::string& value) {
@@ -239,9 +192,11 @@ bool Agent::ValidateEvent(const json& event) const {
         }
     }
 
-    if (!ValidTimestamp(event.at("timestamp").get_ref<const std::string&>()) ||
-        event.at("app").get_ref<const std::string&>().empty() ||
-        event.at("app").get_ref<const std::string&>().size() > 100) {
+    // Length limits mirror the Server validation (docs/api.md) so the
+    // agent filters out most events the Server would reject anyway.
+    const auto& timestamp = event.at("timestamp").get_ref<const std::string&>();
+    const auto& app = event.at("app").get_ref<const std::string&>();
+    if (!LooksLikeIsoTimestamp(timestamp) || app.empty() || app.size() > 100) {
         return false;
     }
 
@@ -300,28 +255,34 @@ long long Agent::LoadCheckpoint() const {
     return offset;
 }
 
-void Agent::SaveCheckpoint(long long offset) const {
-    const std::string temporary_file = config_.state_file + ".tmp";
-    std::ofstream output{temporary_file, std::ios::trunc};
-    if (!output) {
-        throw std::runtime_error("cannot open temporary checkpoint for writing");
-    }
 
-    output << offset << '\n';
-    output.flush();
-    if (!output) {
-        throw std::runtime_error("cannot flush checkpoint");
-    }
-    output.close();
-    if (!output) {
-        throw std::runtime_error("cannot close checkpoint");
+void Agent::SaveCheckpoint(long long offset) const {
+    // Write to a sibling temp file and rename over the checkpoint.
+    const std::string tmp_file = config_.state_file + ".tmp";
+    {
+        std::ofstream output{tmp_file, std::ios::trunc};
+        if (!output) {
+            throw std::runtime_error("cannot open checkpoint for writing");
+        }
+
+        output << offset << '\n';
+        output.flush();
+        if (!output) {
+            throw std::runtime_error("cannot flush checkpoint");
+        }
+
+        output.close();
+        if (!output) {
+            throw std::runtime_error("cannot close checkpoint");
+        }
     }
 
     std::error_code error;
-    std::filesystem::rename(temporary_file, config_.state_file, error);
+    std::filesystem::rename(tmp_file, config_.state_file, error);
     if (error) {
-        std::filesystem::remove(temporary_file);
-        throw std::runtime_error("cannot replace checkpoint");
+        throw std::runtime_error(
+            "cannot replace checkpoint: " + error.message()
+        );
     }
 }
 
@@ -382,23 +343,28 @@ bool Agent::SendBatch(const std::vector<json>& events) {
         if (result == CURLE_OK && status == 200) {
             const json answer = json::parse(response, nullptr, false);
 
-            const std::uint64_t accepted = AcceptedCount(answer);
-            std::size_t rejected = 0;
-            if (answer.contains("rejected")) {
-                if (!answer.at("rejected").is_array()) {
-                    throw std::runtime_error("HTTP 200 rejected must be an array");
-                }
-
-                rejected = answer.at("rejected").size();
-                for (const auto& item : answer.at("rejected")) {
-                    WriteLog("event rejected: " + item.dump(), offset_);
-                }
+            // Partial acceptance is normal per the contract: the Server
+            // answers 200 {"accepted": N, "rejected": [...]} where the
+            // remainder was rejected by validation. Such a batch counts
+            // as processed: log every rejection to the local journal
+            // (WriteLog flushes and throws on failure, and the throw
+            // happens before the caller saves the checkpoint), allow the
+            // caller to advance the checkpoint past the whole batch, and
+            // never crash the process over it.
+            const bool has_accepted =
+                answer.is_object() && answer.contains("accepted") &&
+                (answer.at("accepted").is_number_unsigned() ||
+                 (answer.at("accepted").is_number_integer() &&
+                  answer.at("accepted").get<std::int64_t>() >= 0));
+            if (!has_accepted) {
+                WriteLog("HTTP 200 with unexpected body", offset_);
+                return false;  // retry later; checkpoint is not advanced
             }
 
-            if (rejected > events.size() || accepted > events.size() - rejected ||
-                accepted != events.size() - rejected) {
-                WriteLog("HTTP 200 accepted count mismatch", offset_);
-                throw std::runtime_error("server accepted a different event count");
+            if (answer.contains("rejected") && answer.at("rejected").is_array()) {
+                for (const auto& rejected : answer.at("rejected")) {
+                    WriteLog("server rejected event: " + rejected.dump(), offset_);
+                }
             }
 
             return true;

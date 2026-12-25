@@ -1,3 +1,4 @@
+#include "log_agent.hpp"
 #include <curl/curl.h>
 
 #include <chrono>
@@ -8,8 +9,6 @@
 #include <string>
 #include <thread>
 #include <utility>
-
-import log_agent;
 
 namespace {
 

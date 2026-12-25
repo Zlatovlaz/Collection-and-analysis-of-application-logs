@@ -18,3 +18,7 @@ __pycache__/
 
 # Node
 **/node_modules/
+dist/
+
+# Placeholder junk files (were tracked as `none` in several directories)
+none

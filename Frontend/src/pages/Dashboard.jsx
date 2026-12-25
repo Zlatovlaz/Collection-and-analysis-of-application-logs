@@ -31,23 +31,22 @@ export default function Dashboard({ onSelectEvent, onDemoChange, onOnlineChange 
     apps: new Set(events.map(e => e.app).filter(Boolean)).size
   }), [events]);
 
+  // Activity bars are computed from the loaded events: the loaded window
+  // is split into 24 equal time slices between its oldest and newest
+  // event, bar height is the slice share of the busiest slice.
   const bars = useMemo(() => {
-  const times = events.map(e => Date.parse(e.event_ts)).filter(Number.isFinite);
-  const result = Array(24).fill(0);
-  if (!times.length) return result;
-  const min = Math.min(...times);
-  const span = Math.max(...times) - min || 1;
-  times.forEach(t => result[Math.min(23, Math.floor((t - min) / span * 24))]++);
-  const top = Math.max(...result);
-  return result.map(n => n / top * 100);
-}, [events]);
-  const servers = Object.values(events.reduce((acc, e) => {
-    const s = acc[e.source_id] ??= { id: e.source_id, errors: 0, last: e.event_ts };
-    if (e.level === 'ERROR') s.errors++;
-    if (e.event_ts > s.last) s.last = e.event_ts;
-    return acc;
-  }, {}));
-  
+    const times = events.map(e => new Date(e.event_ts).getTime()).filter(Number.isFinite);
+    if (!times.length) return Array(24).fill(0);
+    const min = Math.min(...times);
+    const span = Math.max(...times) - min;
+    const buckets = Array(24).fill(0);
+    for (const t of times) {
+      const index = span === 0 ? 23 : Math.min(23, Math.floor(((t - min) / span) * 24));
+      buckets[index] += 1;
+    }
+    const peak = Math.max(...buckets, 1);
+    return buckets.map(count => Math.round((count / peak) * 100));
+  }, [events]);
   return (
     <>
       <div className="page-heading">
@@ -74,9 +73,9 @@ export default function Dashboard({ onSelectEvent, onDemoChange, onOnlineChange 
       
       <div className="dashboard-grid">
         <section className="panel activity-panel">
-          <div className="panel-heading"><div><h2>Активность событий</h2><p>Распределение за последнее время</p></div><span className="live-label"><i/> LIVE VIEW</span></div>
+          <div className="panel-heading"><div><h2>Активность событий</h2><p>Распределение загруженных событий по времени</p></div><span className="live-label"><i/> LIVE VIEW</span></div>
           <div className="chart-summary"><strong>{counts.total}</strong><span>событий в выборке</span><span className="chart-period"><Clock3 size={13}/> Последние события</span></div>
-          <div className="bar-chart" aria-label="Демонстрационный график активности">
+          <div className="bar-chart" aria-label="Активность загруженных событий">
             {bars.map((height, i) => <div key={i} className="bar-column"><span style={{ height: `${height}%` }} /></div>)}
           </div>
           <div className="chart-axis"><span>Ранее</span><span>Сейчас</span></div>

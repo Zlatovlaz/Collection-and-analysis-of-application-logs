@@ -2,8 +2,11 @@ services:
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    # Internal service: reachable from other containers over the compose
+    # network; published on the host loopback only (local debugging),
+    # not on all network interfaces.
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis-data:/data
     healthcheck:
@@ -24,8 +27,19 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+    # /health pings Redis, so "healthy" means log-db is actually serving
+    # and can reach storage; the server waits for this instead of
+    # racing the DB startup and answering 500 to the first batches.
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://127.0.0.1:8081/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    # Internal service (Server reaches it as http://db:8081); host loopback
+    # only, for the /health check from README.
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"
 
   server:
     build:
@@ -36,9 +50,24 @@ services:
       DB_SERVICE_URL: http://db:8081
       DB_SERVICE_TIMEOUT: "5"
     depends_on:
-      - db
+      db:
+        condition: service_healthy
     ports:
       - "8000:8000"
+
+  frontend:
+    build:
+      context: ../Frontend
+      dockerfile: Dockerfile
+    environment:
+      # Same token the Server expects; vite injects it server-side into
+      # proxied /api requests, it never reaches the browser bundle.
+      LOG_TOKEN: ${LOG_TOKEN:-dev-token}
+      API_TARGET: http://server:8000
+    depends_on:
+      - server
+    ports:
+      - "127.0.0.1:5173:5173"
 
 volumes:
   redis-data:

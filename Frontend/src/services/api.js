@@ -17,6 +17,23 @@ function normalizeEvents(payload) {
   return [];
 }
 
+// Demo data is an explicit opt-in (?demo=1 in the page URL), never a silent
+// fallback: a real API failure (401, 500, ...) must stay visible instead of
+// being masked by fake events.
+export function isDemoMode() {
+  return new URLSearchParams(window.location.search).get('demo') === '1';
+}
+
+function buildParams(filters) {
+  const params = new URLSearchParams();
+  Object.entries(filters).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '' && value !== 'ALL') {
+      params.set(key, value);
+    }
+  });
+  return params;
+}
+
 export async function getHealth() {
   try {
     const data = await request('/health');
@@ -27,30 +44,36 @@ export async function getHealth() {
 }
 
 export async function getEvents(filters = {}) {
-  const params = new URLSearchParams();
-  Object.entries(filters).forEach(([key, value]) => {
-    if (value !== undefined && value !== null && value !== '') params.set(key, value);
-  });
+  const params = buildParams(filters);
 
   try {
     const payload = await request(`/api/events${params.size ? `?${params}` : ''}`);
-    return { items: normalizeEvents(payload), demo: false, error: null };
+    return {
+      items: normalizeEvents(payload),
+      has_more: Boolean(Array.isArray(payload) ? false : payload?.has_more),
+      limit: Array.isArray(payload) ? undefined : payload?.limit,
+      offset: Array.isArray(payload) ? undefined : payload?.offset,
+      demo: false,
+      error: null,
+    };
   } catch (error) {
-    // The current backend may not yet implement GET /api/events.
-    return { items: demoEvents, demo: true, error: error.message };
+    if (isDemoMode()) {
+      return { items: demoEvents, has_more: false, limit: filters.limit, offset: filters.offset ?? 0, demo: true, error: error.message };
+    }
+    return { items: [], has_more: false, limit: filters.limit, offset: filters.offset ?? 0, demo: false, error: error.message };
   }
 }
 
 export async function getErrorSummary(filters = {}) {
-  const params = new URLSearchParams();
-  Object.entries(filters).forEach(([key, value]) => {
-    if (value !== undefined && value !== null && value !== '') params.set(key, value);
-  });
+  const params = buildParams(filters);
 
   try {
     const payload = await request(`/api/errors/summary${params.size ? `?${params}` : ''}`);
     return { items: Array.isArray(payload) ? payload : (payload?.items || []), demo: false, error: null };
   } catch (error) {
-    return { items: demoErrors, demo: true, error: error.message };
+    if (isDemoMode()) {
+      return { items: demoErrors, demo: true, error: error.message };
+    }
+    return { items: [], demo: false, error: error.message };
   }
 }
