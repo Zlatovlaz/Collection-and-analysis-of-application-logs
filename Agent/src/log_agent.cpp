@@ -14,6 +14,7 @@ module;
 #include <thread>
 #include <utility>
 #include <vector>
+#include <initializer_list>
 
 namespace log_agent {
 
