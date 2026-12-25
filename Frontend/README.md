@@ -52,7 +52,7 @@ Expected endpoints (the backend currently may not implement these yet):
 Event fields:
 `id, source_id, app, level, code, message, event_ts, received_ts`
 
-The UI falls back to clearly labelled demo data when the event/error GET endpoints are unavailable. The dashboard health indicator still calls the real `/health` endpoint.
+Demo data is shown only when explicitly requested with `?demo=1` in the page URL; otherwise API errors are displayed as errors (no silent fallback). The dashboard health indicator still calls the real `/health` endpoint.
 
 ## Authentication and deployment
 
