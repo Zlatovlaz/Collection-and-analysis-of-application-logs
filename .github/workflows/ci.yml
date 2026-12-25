@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: Server/requirements.txt
+      - run: pip install -r requirements.txt
+        working-directory: Server
+      - run: python -m pytest tests -q
+        working-directory: Server
+
+  database:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked --manifest-path "Data Base/Cargo.toml"
+
+  integration:
+    # Server -> log-db contract against a real Redis + DB service.
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked --manifest-path "Data Base/Cargo.toml"
+      - name: Start log-db
+        run: |
+          REDIS_URL=redis://127.0.0.1:6379 DB_BIND=127.0.0.1:8081 \
+            "Data Base/target/release/log-db" >log-db.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -fs http://127.0.0.1:8081/health && exit 0
+            sleep 1
+          done
+          cat log-db.log
+          exit 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: Server/requirements.txt
+      - run: pip install -r requirements.txt
+        working-directory: Server
+      - run: python -m pytest tests/test_db_contract.py -q
+        working-directory: Server
+        env:
+          DB_SERVICE_URL: http://127.0.0.1:8081
+
+  agent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build g++-14 libssl-dev cmake
+      - run: cmake -S Agent -B Agent/build -G Ninja -DCMAKE_CXX_COMPILER=g++-14
+      - run: cmake --build Agent/build
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: Frontend/package-lock.json
+      - run: npm ci
+        working-directory: Frontend
+      - run: npm run build
+        working-directory: Frontend

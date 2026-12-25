@@ -1,0 +1,14 @@
+[Unit]
+Description=JSONL log agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/log-agent/token.env
+ExecStart=/opt/log-agent/log-agent --config /etc/log-agent/config.json
+Restart=on-failure
+RestartSec=5
+User=logagent
+
+[Install]
+WantedBy=multi-user.target

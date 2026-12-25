@@ -7,14 +7,76 @@
 - `Server/` — FastAPI: приём/валидация/выдача событий (`docs/api.md`).
 - `Data Base/` — Rust-сервис `log-db` + Redis: долговременное хранение и выборки.
 - `Frontend/` — React-панель.
-- `Deployment/` — docker-compose для `redis + db + server`.
+- `Deployment/` — docker-compose для `redis + db + server + frontend`, systemd unit агента, генератор учебных данных.
+- `Tests/` — тест-кейсы и отчёт о тестировании.
 
-## Быстрый запуск (DB + API)
+## Архитектура
+
+```
+приложение → JSONL-файл (append)
+  → Agent (C++): читает завершённые строки, пропускает повреждённые (пишет в свой лог),
+                 шлёт пачки POST /api/events (Bearer LOG_AGENT_TOKEN)
+  → Server (FastAPI): валидирует события по контракту (docs/api.md), отклоняет
+                 некорректные с причиной, сохраняет принятые
+  → log-db (Rust) + Redis: присваивает id (INCR), хранит события, индексы и сводку ошибок
+  → Frontend (React): GET /api/events и /api/errors/summary через Vite-прокси
+                 (токен подставляет сервер Vite, не браузер)
+```
+
+Контракт HTTP API — `docs/api.md`. Внутренний контракт Server ↔ log-db:
+`POST /internal/events {"events": [событие без id]}`, id присваивает БД.
+
+## Правила доставки (гарантии и ограничения)
+
+- Агент сохраняет позицию чтения (checkpoint) **только после** успешной
+  отправки пачки. При сетевой ошибке или ответе 5xx после исчерпания
+  ретраев checkpoint не двигается: та же пачка будет отправлена повторно
+  при следующем запуске. Повторная отправка после аварии между отправкой
+  на сервер и сохранением checkpoint может привести к **дублям** —
+  дедупликации по содержимому событий система не делает.
+- Частичный приём пачки — штатный случай: сервер отвечает
+  `200 {"accepted": N, "rejected": [...]}`. Агент записывает каждое
+  отклонённое событие с причиной в свой локальный журнал и считает пачку
+  обработанной (checkpoint продвигается за всю пачку). Повреждённые
+  JSONL-строки агент на сервер не отправляет, тоже пишет их в журнал.
+- Незавершённая последняя строка (partial line без `\n`) не обрабатывается,
+  пока не будет дописана.
+- Ограничения: пачка — до 1000 событий; сервер обрезает `message` длиннее
+  10000 символов; ротация/усечение входного файла агентом не поддерживается
+  (checkpoint больше размера файла — ошибка запуска).
+- Если сервер недоступен при старте log-db/Redis — FastAPI отдаёт 500, агент
+  повторяет отправку по retry-логике и не теряет события (позиция не двигается).
+
+## Быстрый запуск (всё в Docker)
 
 ```bash
 cd Deployment
 LOG_TOKEN=dev-token docker compose up --build
 ```
 
-API: `http://localhost:8000` (см. `docs/api.md`).  
-DB service (внутренний): `http://localhost:8081/health`.
+- Панель: `http://localhost:5173` (dev-сервер Vite, проксирует `/api` на сервер)
+- API: `http://localhost:8000` (см. `docs/api.md`)
+- DB service (внутренний, с хоста — только loopback): `http://localhost:8081/health`
+- Redis: `127.0.0.1:6379` (loopback; из контейнеров — по сети compose)
+
+## Агент на хосте (systemd)
+
+См. `Deployment/log-agent.service`; токен — в `/etc/log-agent/token.env`
+(`LOG_AGENT_TOKEN=...`, права 600, не в Git), конфиг — `/etc/log-agent/config.json`
+(пример: `Agent/config.example.json`, адрес сервера `http://127.0.0.1:8000/api/events`).
+
+## Учебные данные
+
+```bash
+python3 Deployment/generate_logs.py --output events.jsonl --count 3000
+```
+
+Допывает в файл события двух приложений (в т.ч. группы ошибок
+`TASK_FAILED`/`DISK_FULL`/`UPSTREAM_TIMEOUT` с разными сообщениями) и ~1%
+повреждённых строк.
+
+## CI
+
+`.github/workflows/ci.yml`: тесты сервера (pytest), Rust-тесты и сборка БД
+(`cargo test --locked`), интеграционный тест Server → log-db против реального
+Redis, сборка агента (CMake/Ninja) и сборка фронтенда (`npm ci && npm run build`).
