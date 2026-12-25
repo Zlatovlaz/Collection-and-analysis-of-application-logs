@@ -1,7 +1,7 @@
 use redis::{aio::ConnectionManager, AsyncCommands, RedisError};
 use serde_json::Value;
 
-use crate::model::{ErrorSummaryItem, EventRecord};
+use crate::model::{ErrorSummaryItem, EventRecord, NewEvent};
 
 #[derive(Clone)]
 pub struct RedisStore {
@@ -48,13 +48,15 @@ impl RedisStore {
         Ok(())
     }
 
-    pub async fn add_events(&self, events: Vec<EventRecord>) -> Result<usize, RedisError> {
+    pub async fn add_events(&self, events: Vec<NewEvent>) -> Result<usize, RedisError> {
         let mut conn = self.conn.clone();
         let mut inserted = 0usize;
 
-        for mut event in events {
+        for new_event in events {
+            // The DB service owns ids: assign the next one here, the
+            // caller (Server) never sends one.
             let id: i64 = conn.incr(self.k("next_id"), 1).await?;
-            event.id = id;
+            let event = new_event.into_record(id);
 
             let score = ts_score(&event.event_ts);
             let member = event_member(&event.event_ts, id);
@@ -390,4 +392,34 @@ fn encode_key_part(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn member_round_trips_id() {
+        let member = event_member("2026-11-06T12:00:00Z", 7);
+        assert_eq!(parse_member_id(&member), Some(7));
+        assert_eq!(parse_member_id("no-separator"), None);
+    }
+
+    #[test]
+    fn ts_score_orders_by_time_and_offset() {
+        // Same instant in different offsets must score equally; later
+        // instant must score higher (ZADD ordering relies on this).
+        assert_eq!(
+            ts_score("2026-11-06T12:00:00Z"),
+            ts_score("2026-11-06T14:00:00+02:00")
+        );
+        assert!(ts_score("2026-11-06T12:00:01Z") > ts_score("2026-11-06T12:00:00Z"));
+        assert_eq!(ts_score("not-a-date"), 0.0);
+    }
+
+    #[test]
+    fn encode_key_part_escapes_separators() {
+        assert_eq!(encode_key_part("a b%c"), "a%20b%25c");
+        assert_eq!(encode_key_part("plain"), "plain");
+    }
 }
