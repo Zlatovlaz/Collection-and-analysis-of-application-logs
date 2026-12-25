@@ -205,59 +205,16 @@ impl RedisStore {
             return Ok(items);
         }
 
-        // Filtered summary: scan events for correctness.
+        // Filtered summary: scan events and aggregate for correctness.
         let members: Vec<String> = conn.zrevrange(self.k("events"), 0, -1).await?;
-        use std::collections::BTreeMap;
-        let mut map: BTreeMap<(String, String), ErrorSummaryItem> = BTreeMap::new();
-
+        let mut events: Vec<EventRecord> = Vec::new();
         for member in members {
             let Some(id) = parse_member_id(&member) else { continue; };
-            let Some(event) = self.get_event_by_id(&mut conn, id).await? else { continue; };
-            if event.level != "ERROR" {
-                continue;
-            }
-            if let Some(ref source_id) = filter.source_id {
-                if &event.source_id != source_id {
-                    continue;
-                }
-            }
-            if let Some(ref app) = filter.app {
-                if &event.app != app {
-                    continue;
-                }
-            }
-            if let Some(ref from) = filter.ts_from {
-                if event.event_ts < *from {
-                    continue;
-                }
-            }
-            if let Some(ref to) = filter.ts_to {
-                if event.event_ts >= *to {
-                    continue;
-                }
-            }
-
-            let code = event.code.clone().unwrap_or_else(|| "UNKNOWN".to_string());
-            let key = (event.app.clone(), code.clone());
-            let entry = map.entry(key.clone()).or_insert(ErrorSummaryItem {
-                app: key.0,
-                code: key.1,
-                count: 0,
-                last_seen: event.event_ts.clone(),
-                sample_message: event.message.clone(),
-            });
-            entry.count += 1;
-            if event.event_ts >= entry.last_seen {
-                // When same timestamp, later scanned record may be older/newer; we keep max ts.
-                // IDs are not scanned in id-order here, but max timestamp is enough for summary.
-                entry.last_seen = event.event_ts.clone();
-                entry.sample_message = event.message.clone();
+            if let Some(event) = self.get_event_by_id(&mut conn, id).await? {
+                events.push(event);
             }
         }
-
-        let mut items: Vec<ErrorSummaryItem> = map.into_values().collect();
-        sort_summary(&mut items);
-        Ok(items)
+        Ok(aggregate_error_summary(&events, &filter))
     }
 
     pub async fn stats(&self) -> Result<Value, RedisError> {
@@ -272,6 +229,75 @@ impl RedisStore {
             "prefix": self.prefix,
         }))
     }
+}
+
+/// Aggregate ERROR events into (app, code) groups honoring the summary
+/// filters. Pure (no Redis) so the grouping rules are unit-testable.
+///
+/// `sample_message`/`last_seen` come from the latest event of the group:
+/// the maximum by (event_ts, id), independent of the order events are
+/// passed in. Comparing ids on equal timestamps matters — a plain
+/// `event_ts >= last_seen` update during a newest-first scan would let
+/// an older event with the same timestamp overwrite the sample.
+fn aggregate_error_summary(
+    events: &[EventRecord],
+    filter: &SummaryFilter,
+) -> Vec<ErrorSummaryItem> {
+    use std::collections::BTreeMap;
+    // (app, code) -> (item, id of the event currently providing the sample)
+    let mut map: BTreeMap<(String, String), (ErrorSummaryItem, i64)> = BTreeMap::new();
+
+    for event in events {
+        if event.level != "ERROR" {
+            continue;
+        }
+        if let Some(ref source_id) = filter.source_id {
+            if &event.source_id != source_id {
+                continue;
+            }
+        }
+        if let Some(ref app) = filter.app {
+            if &event.app != app {
+                continue;
+            }
+        }
+        if let Some(ref from) = filter.ts_from {
+            if event.event_ts < *from {
+                continue;
+            }
+        }
+        if let Some(ref to) = filter.ts_to {
+            if event.event_ts >= *to {
+                continue;
+            }
+        }
+
+        let code = event.code.clone().unwrap_or_else(|| "UNKNOWN".to_string());
+        let entry = map
+            .entry((event.app.clone(), code))
+            .or_insert_with(|| {
+                (
+                    ErrorSummaryItem {
+                        app: event.app.clone(),
+                        code: event.code.clone().unwrap_or_else(|| "UNKNOWN".to_string()),
+                        count: 0,
+                        last_seen: event.event_ts.clone(),
+                        sample_message: event.message.clone(),
+                    },
+                    event.id,
+                )
+            });
+        entry.0.count += 1;
+        if (event.event_ts.as_str(), event.id) > (entry.0.last_seen.as_str(), entry.1) {
+            entry.0.last_seen = event.event_ts.clone();
+            entry.0.sample_message = event.message.clone();
+            entry.1 = event.id;
+        }
+    }
+
+    let mut items: Vec<ErrorSummaryItem> = map.into_values().map(|(item, _id)| item).collect();
+    sort_summary(&mut items);
+    items
 }
 
 fn sort_summary(items: &mut [ErrorSummaryItem]) {
@@ -415,6 +441,86 @@ mod tests {
         );
         assert!(ts_score("2026-11-06T12:00:01Z") > ts_score("2026-11-06T12:00:00Z"));
         assert_eq!(ts_score("not-a-date"), 0.0);
+    }
+
+    fn ev(id: i64, ts: &str, message: &str) -> EventRecord {
+        EventRecord {
+            id,
+            source_id: "vm-01".to_string(),
+            app: "demo-worker".to_string(),
+            level: "ERROR".to_string(),
+            code: Some("TASK_FAILED".to_string()),
+            message: message.to_string(),
+            event_ts: ts.to_string(),
+            received_ts: "2026-11-06T12:00:03Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn summary_sample_message_comes_from_latest_event_on_ts_tie() {
+        // Same timestamp: the event with the higher id is the latest one,
+        // regardless of the order events are aggregated in.
+        let older = ev(1, "2026-11-06T12:00:00Z", "Task 42 failed");
+        let newer = ev(2, "2026-11-06T12:00:00Z", "Task 43 failed");
+        for events in [vec![older.clone(), newer.clone()], vec![newer, older]] {
+            let summary = aggregate_error_summary(&events, &SummaryFilter::default());
+            assert_eq!(summary.len(), 1);
+            assert_eq!(summary[0].count, 2);
+            assert_eq!(summary[0].sample_message, "Task 43 failed");
+            assert_eq!(summary[0].last_seen, "2026-11-06T12:00:00Z");
+        }
+    }
+
+    #[test]
+    fn summary_latest_wins_by_timestamp_then_filters() {
+        let mut a = ev(1, "2026-11-06T12:00:00Z", "old");
+        let b = ev(2, "2026-11-06T12:05:00Z", "new");
+        let mut info = ev(3, "2026-11-06T12:10:00Z", "not an error");
+        info.level = "INFO".to_string();
+        info.code = None;
+        a.source_id = "vm-02".to_string();
+
+        let events = vec![a.clone(), b, info];
+        let all = aggregate_error_summary(&events, &SummaryFilter::default());
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].sample_message, "new");
+        assert_eq!(all[0].count, 2);
+
+        let only_vm02 = aggregate_error_summary(
+            &events,
+            &SummaryFilter {
+                source_id: Some("vm-02".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(only_vm02.len(), 1);
+        assert_eq!(only_vm02[0].count, 1);
+        assert_eq!(only_vm02[0].sample_message, "old");
+
+        // from inclusive / to exclusive by event_ts string (Server normalizes to UTC Z).
+        let window = aggregate_error_summary(
+            &events,
+            &SummaryFilter {
+                ts_from: Some("2026-11-06T12:05:00Z".to_string()),
+                ts_to: Some("2026-11-06T12:06:00Z".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(window.len(), 1);
+        assert_eq!(window[0].sample_message, "new");
+    }
+
+    #[test]
+    fn summary_groups_by_app_and_code_with_unknown_fallback() {
+        let mut no_code = ev(1, "2026-11-06T12:00:00Z", "boom");
+        no_code.code = None;
+        let mut other_app = ev(2, "2026-11-06T12:01:00Z", "boom2");
+        other_app.app = "api-gateway".to_string();
+        let summary = aggregate_error_summary(&[no_code, other_app], &SummaryFilter::default());
+        assert_eq!(summary.len(), 2);
+        let unknown = summary.iter().find(|i| i.code == "UNKNOWN").unwrap();
+        assert_eq!(unknown.app, "demo-worker");
+        assert_eq!(unknown.count, 1);
     }
 
     #[test]
