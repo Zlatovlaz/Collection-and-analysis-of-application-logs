@@ -61,6 +61,16 @@ export default function Dashboard({ onSelectEvent, onDemoChange, onOnlineChange 
         <StatCard label="Приложения" value={counts.apps} note="Уникальных источников" icon={Server} tone="green"/>
       </div>
 
+      <div className="stats-grid">
+        {servers.map(s => (
+          <div className="stat-card" key={s.id}>
+            <div className="stat-top"><span>{s.id}</span><Server size={18}/></div>
+            <div className="stat-value">{s.errors}</div>
+            <div className="stat-note">ошибок · последнее событие в {fmt(s.last)}</div>
+          </div>
+        ))}
+      </div>
+      
       <div className="dashboard-grid">
         <section className="panel activity-panel">
           <div className="panel-heading"><div><h2>Активность событий</h2><p>Распределение загруженных событий по времени</p></div><span className="live-label"><i/> LIVE VIEW</span></div>

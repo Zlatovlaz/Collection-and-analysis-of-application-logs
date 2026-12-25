@@ -101,6 +101,13 @@ bool LooksLikeIsoTimestamp(const std::string& value) {
            value[16] == ':';
 }
 
+bool ValidTimestamp(const std::string& value) {
+    static const std::regex pattern{
+        R"(^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})?$)"};
+
+    return std::regex_match(value, pattern);
+}
+
 bool SameFile(const std::string& left, const std::string& right) {
     const auto first = std::filesystem::absolute(left).lexically_normal();
     const auto second = std::filesystem::absolute(right).lexically_normal();
@@ -142,7 +149,8 @@ Config LoadConfig(const std::string& path) {
     config.retry_max_attempts = data.value("retry_max_attempts", 3);
 
     if (config.input_file.empty() || config.source_id.empty() || config.source_id.size() > 64 ||
-        config.state_file.empty() || config.log_file.empty() || config.server_url.empty() || config.poll_interval_ms <= 0 ||
+        config.state_file.empty() ||
+        config.log_file.empty() || config.server_url.empty() || config.poll_interval_ms <= 0 ||
         config.max_batch_events == 0 || config.max_batch_events > 1000 ||
         config.max_line_bytes == 0 || config.max_line_bytes > 1048576 ||
         config.retry_max_attempts <= 0 || config.retry_max_attempts > 10) {
@@ -196,16 +204,10 @@ bool Agent::ValidateEvent(const json& event) const {
     if (level != "INFO" && level != "WARN" && level != "ERROR") {
         return false;
     }
-    if (event.contains("code")) {
-        if (!event.at("code").is_string()) {
-            return false;
-        }
-        // The Server requires a non-empty code of at most 100 chars
-        // whenever the field is present; mirror that locally.
-        const auto& code = event.at("code").get_ref<const std::string&>();
-        if (code.empty() || code.size() > 100) {
-            return false;
-        }
+    if (event.contains("code") &&
+        (!event.at("code").is_string() || event.at("code").get_ref<const std::string&>().empty() ||
+         event.at("code").get_ref<const std::string&>().size() > 100)) {
+        return false;
     }
 
     return level != "ERROR" ||
@@ -280,6 +282,13 @@ void Agent::SaveCheckpoint(long long offset) const {
     std::filesystem::rename(tmp_file, config_.state_file, error);
     if (error) {
         throw std::runtime_error("cannot replace checkpoint: " + error.message());
+    }
+
+    std::error_code error;
+    std::filesystem::rename(temporary_file, config_.state_file, error);
+    if (error) {
+        std::filesystem::remove(temporary_file);
+        throw std::runtime_error("cannot replace checkpoint");
     }
 }
 

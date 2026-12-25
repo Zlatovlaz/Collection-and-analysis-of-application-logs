@@ -1,17 +1,20 @@
 # Log Agent
 
-читает дописываемый JSONL-файл и отправляет завершённые строки пакетами на сервер. токен берёт из `LOG_AGENT_TOKEN`.
+Читает дописываемый JSONL-файл и отправляет завершённые строки пакетами на сервер. токен берёт из `LOG_AGENT_TOKEN`.
 
-Сборка (CMake 3.28+, Ninja, C++20 modules, Git и OpenSSL):
+Сборка требует CMake 3.28+, Ninja, компилятор с поддержкой C++23 modules, Git и OpenSSL:
 
 ```bash
 cmake -S . -B build -G Ninja
 cmake --build build
+ctest --test-dir build --output-on-failure
 ```
 
 libcurl и nlohmann/json загружаются через FetchContent при конфигурации.
 
-запуск из каталога проекта:
+Тесты запускают настоящий бинарник и локальный mock HTTP-сервер. они проверяют успешную отправку с Bearer Token, восстановление после перезапуска, незавершённую строку, частичный ответ сервера, повторы после `5xx`, пропуск повреждённых и слишком длинных строк и остановку через `SIGTERM`.
+
+Запуск из каталога проекта:
 
 ```bash
 cp config.example.json config.json

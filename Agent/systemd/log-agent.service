@@ -1,0 +1,20 @@
+[Unit]
+Description=Application log collection agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=log-agent
+Group=log-agent
+EnvironmentFile=/etc/log-agent/log-agent.env
+ExecStart=/usr/local/bin/log-agent --config /etc/log-agent/config.json
+Restart=on-failure
+RestartSec=5s
+
+NoNewPrivileges=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/log-agent /var/log/log-agent
+
+[Install]
+WantedBy=multi-user.target
