@@ -1,4 +1,7 @@
-FROM node:22-alpine
+# glibc (slim) base, not Alpine/musl: vite/rollup/esbuild ship
+# platform-specific native binaries, and the glibc variants are the
+# ones the lockfile was generated and verified with.
+FROM node:22-slim
 WORKDIR /app
 
 COPY package.json package-lock.json ./

@@ -27,6 +27,15 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+    # /health pings Redis, so "healthy" means log-db is actually serving
+    # and can reach storage; the server waits for this instead of
+    # racing the DB startup and answering 500 to the first batches.
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://127.0.0.1:8081/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
     # Internal service (Server reaches it as http://db:8081); host loopback
     # only, for the /health check from README.
     ports:
@@ -41,7 +50,8 @@ services:
       DB_SERVICE_URL: http://db:8081
       DB_SERVICE_TIMEOUT: "5"
     depends_on:
-      - db
+      db:
+        condition: service_healthy
     ports:
       - "8000:8000"
 
