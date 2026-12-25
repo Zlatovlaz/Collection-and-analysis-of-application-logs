@@ -41,6 +41,7 @@ add_executable(log-agent
     src/log_agent.cpp
 )
 target_compile_options(log-agent PRIVATE -Wall -Wextra -Wpedantic)
+set_property(TARGET log-agent PROPERTY CXX_SCAN_FOR_MODULES OFF)
 target_link_libraries(log-agent PRIVATE CURL::libcurl nlohmann_json::nlohmann_json)
 
 if(LOG_AGENT_BUILD_TESTS)
