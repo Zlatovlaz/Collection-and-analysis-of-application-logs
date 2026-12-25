@@ -69,8 +69,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build g++-14 libssl-dev cmake
-      - run: cmake -S Agent -B Agent/build -G Ninja -DCMAKE_CXX_COMPILER=g++-14
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build g++-15 libssl-dev cmake
+      - run: cmake -S Agent -B Agent/build -G Ninja -DCMAKE_CXX_COMPILER=g++-15
       - run: cmake --build Agent/build
 
   frontend:
