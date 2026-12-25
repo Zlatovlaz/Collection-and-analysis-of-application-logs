@@ -34,7 +34,9 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(curl nlohmann_json)
 
-add_executable(log-agent src/main.cpp)
-target_sources(log-agent PRIVATE FILE_SET CXX_MODULES FILES src/log_agent.cppm)
+add_executable(log-agent
+    src/main.cpp
+    src/log_agent.cpp
+)
 target_compile_options(log-agent PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(log-agent PRIVATE CURL::libcurl nlohmann_json::nlohmann_json)
