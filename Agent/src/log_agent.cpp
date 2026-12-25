@@ -1,7 +1,7 @@
 #include "log_agent.hpp"
 
 #include <curl/curl.h>
-
+#include <regex>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -255,11 +255,9 @@ long long Agent::LoadCheckpoint() const {
     return offset;
 }
 
+
 void Agent::SaveCheckpoint(long long offset) const {
-    // Write to a sibling temp file and rename over the checkpoint, so a
-    // crash/power loss mid-write can never leave a truncated or empty
-    // state file behind (which LoadCheckpoint would reject or, worse,
-    // misread). rename(2) within one directory is atomic on POSIX.
+    // Write to a sibling temp file and rename over the checkpoint.
     const std::string tmp_file = config_.state_file + ".tmp";
     {
         std::ofstream output{tmp_file, std::ios::trunc};
@@ -272,6 +270,7 @@ void Agent::SaveCheckpoint(long long offset) const {
         if (!output) {
             throw std::runtime_error("cannot flush checkpoint");
         }
+
         output.close();
         if (!output) {
             throw std::runtime_error("cannot close checkpoint");
@@ -281,14 +280,9 @@ void Agent::SaveCheckpoint(long long offset) const {
     std::error_code error;
     std::filesystem::rename(tmp_file, config_.state_file, error);
     if (error) {
-        throw std::runtime_error("cannot replace checkpoint: " + error.message());
-    }
-
-    std::error_code error;
-    std::filesystem::rename(temporary_file, config_.state_file, error);
-    if (error) {
-        std::filesystem::remove(temporary_file);
-        throw std::runtime_error("cannot replace checkpoint");
+        throw std::runtime_error(
+            "cannot replace checkpoint: " + error.message()
+        );
     }
 }
 
