@@ -14,7 +14,7 @@
 | Agent: функциональный смоук против HTTP-stub + живой прогон против реального Server (in-memory) | PASS (частичный приём с записью rejected в журнал и exit 0, битый timestamp фильтруется локально, 500 → ретраи и checkpoint не продвигается, partial line без `\n` не отправляется, resume с checkpoint) |
 | Agent CTest | NOT RUN (автоматических тестов агента нет; CI только собирает) |
 | Server pytest (`Server/tests`, in-memory) | PASS — 45 passed, 1 skipped (контрактный тест без DB_SERVICE_URL) |
-| Database `cargo test --locked` | PASS — 7 passed (включая десериализацию пейлоада сервера без `id`) |
+| Database `cargo test --locked` | PASS — 10 passed (включая десериализацию пейлоада сервера без `id` и агрегацию сводки ошибок: tie-break по (event_ts, id)) |
 | Database `cargo build --release --locked` | PASS |
 | Redis integration (Server → log-db → Redis) | NOT RUN локально (нет Redis/Docker); job `integration` в CI |
 | Frontend `npm ci && npm run build` | PASS |
@@ -57,6 +57,18 @@
 checkpoint только после записи отклонённых событий в журнал, корректный
 `server_url` в примере конфига агента, серверные фильтры/пагинация в панели
 и явный demo-режим (`?demo=1`) вместо молчаливой подмены данных.
+
+Повторный аудит всей кодовой базы (2026-12-25) нашёл и исправил ещё
+несколько дефектов: sample_message в отфильтрованной сводке ошибок мог
+браться от устаревшего события при равном времени (теперь максимум по
+(event_ts, id), покрыто юнит-тестами); log-db не обрабатывал SIGTERM;
+агент мог вечно ретраить пачку при ответе сервера больше 64 КБ
+(1000 rejected), пропускал пустой `code` и `source_id` длиннее 64,
+писал checkpoint неатомарно; на панели график активности был
+хардкодным, а индикатор соединения обновлялся только на главной
+странице. Все сценарии перепроверены: cargo test 10/10, pytest 45+1skip,
+агент-смоук (6 сценариев, включая большой rejected-ответ), e2e
+агент→сервер, frontend build.
 
 Осталось открытым (честно Not Run): Docker Compose целиком, Redis-интеграция
 и E2E в браузере — выполняются CI job `integration`/сборками и требуют

@@ -48,7 +48,7 @@
 
 Сервер сохраняет для каждого события время приёма (received_ts, UTC).
 
-## GET /api/events: список событий (планируется)
+## GET /api/events: список событий
 
 Параметры (все необязательные): source_id, app, level, from, to, limit, offset.
 - from включительно, to не включительно; фильтр по **времени события**
@@ -61,7 +61,7 @@
             "event_ts":"2026-11-06T12:00:00Z","received_ts":"2026-11-06T12:00:03Z"}],
  "limit": 50, "offset": 0, "has_more": true}
 
-## GET /api/errors/summary: сводка ошибок (планируется)
+## GET /api/errors/summary: сводка ошибок
 
 Параметры (необязательные): from, to, app, source_id. Фильтр по **времени события**.
 Учитываются только события с level=ERROR. Группировка по паре (app, code);
