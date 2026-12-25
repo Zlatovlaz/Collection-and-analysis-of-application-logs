@@ -128,23 +128,21 @@ void ValidateUrl(const std::string& address, bool& local_http) {
     local_http = scheme_text == "http";
 }
 
-std::uint64_t AcceptedCount(const json& response) {
-    if (!response.is_object() || !response.contains("accepted")) {
-        throw std::runtime_error("HTTP 200 has no accepted count");
+// Basic ISO-8601 shape check ("YYYY-MM-DDTHH:MM:SS..."): the Server parses
+// the timestamp strictly, so catch obvious junk (e.g. "not-a-date") here
+// instead of sending events the Server will only reject.
+bool LooksLikeIsoTimestamp(const std::string& value) {
+    if (value.size() < 19 || value.size() > 64) {
+        return false;
     }
-
-    const json& value = response.at("accepted");
-    if (value.is_number_unsigned()) {
-        return value.get<std::uint64_t>();
-    }
-    if (value.is_number_integer()) {
-        const auto count = value.get<std::int64_t>();
-        if (count >= 0) {
-            return static_cast<std::uint64_t>(count);
+    const auto digit = [&value](std::size_t i) { return value[i] >= '0' && value[i] <= '9'; };
+    for (std::size_t i : {0u, 1u, 2u, 3u, 5u, 6u, 8u, 9u, 11u, 12u, 14u, 15u, 17u, 18u}) {
+        if (!digit(i)) {
+            return false;
         }
     }
-
-    throw std::runtime_error("HTTP 200 accepted must be a non-negative integer");
+    return value[4] == '-' && value[7] == '-' && value[10] == 'T' && value[13] == ':' &&
+           value[16] == ':';
 }
 
 bool SameFile(const std::string& left, const std::string& right) {
@@ -230,8 +228,11 @@ bool Agent::ValidateEvent(const json& event) const {
         }
     }
 
-    if (event.at("timestamp").get_ref<const std::string&>().empty() ||
-        event.at("app").get_ref<const std::string&>().empty()) {
+    // Length limits mirror the Server validation (docs/api.md) so the
+    // agent filters out most events the Server would reject anyway.
+    const auto& timestamp = event.at("timestamp").get_ref<const std::string&>();
+    const auto& app = event.at("app").get_ref<const std::string&>();
+    if (!LooksLikeIsoTimestamp(timestamp) || app.empty() || app.size() > 100) {
         return false;
     }
 
@@ -240,6 +241,9 @@ bool Agent::ValidateEvent(const json& event) const {
         return false;
     }
     if (event.contains("code") && !event.at("code").is_string()) {
+        return false;
+    }
+    if (event.contains("code") && event.at("code").get_ref<const std::string&>().size() > 100) {
         return false;
     }
 
@@ -362,9 +366,28 @@ bool Agent::SendBatch(const std::vector<json>& events) {
         if (result == CURLE_OK && status == 200) {
             const json answer = json::parse(response, nullptr, false);
 
-            if (AcceptedCount(answer) != events.size()) {
-                WriteLog("HTTP 200 accepted count mismatch", offset_);
-                throw std::runtime_error("server accepted a different event count");
+            // Partial acceptance is normal per the contract: the Server
+            // answers 200 {"accepted": N, "rejected": [...]} where the
+            // remainder was rejected by validation. Such a batch counts
+            // as processed: log every rejection to the local journal
+            // (WriteLog flushes and throws on failure, and the throw
+            // happens before the caller saves the checkpoint), allow the
+            // caller to advance the checkpoint past the whole batch, and
+            // never crash the process over it.
+            const bool has_accepted =
+                answer.is_object() && answer.contains("accepted") &&
+                (answer.at("accepted").is_number_unsigned() ||
+                 (answer.at("accepted").is_number_integer() &&
+                  answer.at("accepted").get<std::int64_t>() >= 0));
+            if (!has_accepted) {
+                WriteLog("HTTP 200 with unexpected body", offset_);
+                return false;  // retry later; checkpoint is not advanced
+            }
+
+            if (answer.contains("rejected") && answer.at("rejected").is_array()) {
+                for (const auto& rejected : answer.at("rejected")) {
+                    WriteLog("server rejected event: " + rejected.dump(), offset_);
+                }
             }
 
             return true;

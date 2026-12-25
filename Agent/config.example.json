@@ -1,6 +1,6 @@
 {
     "input_file": "./events.jsonl",
-    "server_url": "http://127.0.0.1:8080/api/v1/events",
+    "server_url": "http://127.0.0.1:8000/api/events",
     "source_id": "my-computer",
     "state_file": "./offset.state",
     "log_file": "./agent.log",
